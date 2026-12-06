@@ -13,15 +13,14 @@ from ci_local.devices import load_devices_toml
 from ci_local.executors import build_podman_argv, build_svm_argv, execute_on_node
 from ci_local.git_ops import GitRepo
 from ci_local.manifest import load_fleet_toml
-from conftest import git, make_executable
+from conftest import git, make_python_executable
 
 
 def _make_fake_ssh(bin_dir: Path, remote_home: Path, invocation_log: Path) -> Path:
     """Create a fake `ssh` script that executes the remote `sh -c ...` payload inside `remote_home`."""
-    return make_executable(
+    return make_python_executable(
         bin_dir / "fake-ssh",
-        f"""#!/usr/bin/env python3
-import os, subprocess, sys
+        f"""import os, subprocess, sys
 args = sys.argv[1:]
 with open({str(invocation_log)!r}, "a", encoding="utf-8") as fh:
     fh.write(" ".join(args) + "\\n")
@@ -131,18 +130,16 @@ def test_podman_and_svm_executors_pass_mounts_checkpoints_and_guest_shells(
     podman_log = tmp_path / "podman.json"
     svm_log = tmp_path / "svm.json"
 
-    fake_podman = make_executable(
+    fake_podman = make_python_executable(
         bin_dir / "fake-podman",
-        f"""#!/usr/bin/env python3
-import json, sys
+        f"""import json, sys
 with open({str(podman_log)!r}, "w", encoding="utf-8") as fh:
     json.dump(sys.argv[1:], fh)
 """,
     )
-    fake_svm = make_executable(
+    fake_svm = make_python_executable(
         bin_dir / "fake-svm",
-        f"""#!/usr/bin/env python3
-import json, sys
+        f"""import json, sys
 with open({str(svm_log)!r}, "w", encoding="utf-8") as fh:
     json.dump(sys.argv[1:], fh)
 """,
@@ -306,18 +303,16 @@ def test_remote_ssh_podman_and_svm_compose_ephemeral_worktree(
     svm_log = tmp_path / "remote-svm.json"
 
     fake_ssh = _make_fake_ssh(bin_dir, remote_home, ssh_log)
-    fake_podman = make_executable(
+    fake_podman = make_python_executable(
         bin_dir / "fake-podman-remote",
-        f"""#!/usr/bin/env python3
-import json, sys
+        f"""import json, sys
 with open({str(podman_log)!r}, "w", encoding="utf-8") as fh:
     json.dump(sys.argv[1:], fh)
 """,
     )
-    fake_svm = make_executable(
+    fake_svm = make_python_executable(
         bin_dir / "fake-svm-remote",
-        f"""#!/usr/bin/env python3
-import json, sys
+        f"""import json, sys
 with open({str(svm_log)!r}, "w", encoding="utf-8") as fh:
     json.dump(sys.argv[1:], fh)
 """,

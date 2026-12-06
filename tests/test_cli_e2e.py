@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ci_local.git_ops import current_os_arch
-from conftest import git, make_executable
+from conftest import git, make_python_executable
 
 
 def test_plan_parallel_locks_and_multiplatform_push(
@@ -25,10 +25,9 @@ def test_plan_parallel_locks_and_multiplatform_push(
     wake_flag = tmp_path / "fn-awake.flag"
     lock_trace = tmp_path / "gpu-lock-trace.log"
 
-    fake_ssh = make_executable(
+    fake_ssh = make_python_executable(
         bin_dir / "fake-ssh",
-        f"""#!/usr/bin/env python3
-import os, subprocess, sys
+        f"""import os, subprocess, sys
 args = sys.argv[1:]
 remote_cmd = args[-1]
 if remote_cmd == "true":
@@ -39,10 +38,9 @@ proc = subprocess.run(remote_cmd, shell=True, stdin=sys.stdin, env=env)
 sys.exit(proc.returncode)
 """,
     )
-    fake_svm = make_executable(
+    fake_svm = make_python_executable(
         bin_dir / "fake-svm",
-        """#!/usr/bin/env python3
-import subprocess, sys
+        """import subprocess, sys
 # Run the guest command after `--` locally for test verification
 idx = sys.argv.index("--")
 cmd = sys.argv[idx + 1]

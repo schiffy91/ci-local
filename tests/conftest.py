@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -19,6 +20,16 @@ def make_executable(path: Path, content: str) -> Path:
     path.write_text(content, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
+
+
+def make_python_executable(path: Path, body: str) -> Path:
+    """Create an executable Python stub that does not depend on `/usr/bin/env`."""
+    script = path.with_name(f".{path.name}.py")
+    script.write_text(body, encoding="utf-8")
+    return make_executable(
+        path,
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n',
+    )
 
 
 def git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
