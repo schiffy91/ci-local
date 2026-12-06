@@ -1,65 +1,101 @@
 # ci-local
 
-A job this machine has already passed for a commit is not run again by GitHub.
+A job your own machines have already passed for a commit is not run again by GitHub.
 
-`ci-local` runs the jobs a repository's `.github/ci/local.json` (or `ci/local.json`) names for this platform, with the same commands
-its workflow uses, and records each pass for the files of the commit. `ci-local push` posts the passes to
-GitHub as commit statuses before the branch moves, and the workflow skips each job whose status is there.
+`ci-local` runs jobs across local hosts, remote SSH peers, Podman containers, and ephemeral `svm` VMs using either a repository's schema-2 `.github/ci/fleet.toml` or a legacy `.github/ci/local.json` (or `ci/local.json`). It wakes sleeping hosts on demand, mounts explicitly selected caches, deduplicates work across commits and concurrent invocations, records receipts per content-addressed input digest, and posts `local/<platform>/<job>` GitHub commit statuses before the branch moves.
 
 ```bash
-ci-local run            # every job of this platform; or: ci-local run lint checks
-ci-local status         # what is recorded for HEAD, and what has been published
-ci-local publish        # post the recorded passes as commit statuses (the commit must be on GitHub)
-ci-local push           # put the commit on GitHub, post its passes, then git push
+ci-local plan [--target ...] [--cache ...] [--json]
+ci-local wake <node>
+ci-local run [--parallel] [--wake] [--cache ...] [--no-cache] [--target ...] [--remote NAME] [JOB...]
+ci-local status [--json]
+ci-local publish [--remote NAME]
+ci-local push [--remote NAME] [GIT_PUSH_ARGS...]
 ```
 
-## What counts as a pass
+## Backwards compatibility
 
-- A pass is recorded only for a commit: the tree must be clean before and after the job, with `HEAD`
-  unchanged. A job that leaves a file behind is not recorded; the file is named, and the jobs after it
-  still run, unrecorded, so one stray file does not hide what the others would have said.
-- A pass belongs to the commit's files, not its hash. A commit that is reworded, amended or rebased onto
-  the same files has the pass too, and `ci-local push` posts it on that commit. The job table is one of
-  the files, so the same files always mean the same command.
-- The time kept for a pass is that of its first run on those files. A run that passes again from caches
-  does not replace it.
-- The status is `local/<platform>/<job>`, where the platform is the machine's own (`linux-x86_64`,
-  `macos-arm64`, ...). A pass on one platform never stands in for another, and a job the table gives to
-  another platform is refused here.
-- `ci-local push` first pushes the commit to a holding ref that no workflow watches, posts the statuses,
-  removes the ref and then pushes the branch, so the workflow finds the statuses when it starts.
-- A job that fails after its pass was published posts a failure in its place, on every commit the pass
-  was posted on.
-- A commit with nothing recorded is pushed as it is, and every job runs on GitHub as before.
+Existing `ci/local.json` and `.github/ci/local.json` job tables, `"light": true` groups, clean-tree enforcement, `local/<platform>/<job>` commit statuses, failure retraction, and `refs/ci-local/<sha>` holding-ref pushes behave as before.
 
-Receipts are kept in the repository's git directory, under `ci-local/trees/<tree>/`.
+Remote detection never hardcodes `origin`. Pass `--remote <name>`, or let `ci-local` pick the remote named `github`, the branch's GitHub tracking remote, or a `github.com` remote URL before falling back to `origin`.
 
-## The job table
+## Device graph
 
-`.github/ci/local.json` (or `ci/local.json`) in the repository that uses the tool:
+Configure reachable hosts, containers, and VMs in `~/.config/ci-local/devices.toml`, `/etc/ci-local/devices.toml`, `$CI_LOCAL_DEVICES`, or `--devices <path>`. Without a devices file, `ci-local` synthesizes the local host automatically.
 
-```json
-{
-  "jobs": {
-    "lint":   { "platform": "linux-x86_64", "run": "make lint" },
-    "checks": { "platform": "linux-x86_64", "run": "ci/checks.sh" }
-  }
-}
+```toml
+schema = 1
+local_node = "mbp21"
+
+[nodes.mbp21]
+kind = "host"
+transport = "local"
+cpus = 10
+ram_gib = 64
+locks = ["gui:cocoa"]
+capabilities = { os = ["macos"], arch = ["arm64"], gpu = ["apple-metal"], isolation = ["bare-metal", "sandbox"] }
+
+[nodes.FRACTAL-NORTH]
+kind = "host"
+transport = "ssh://agent@192.168.50.67"
+cpus = 16
+ram_gib = 62
+locks = ["gpu:nvidia", "display:wayland"]
+capabilities = { os = ["linux"], arch = ["x86_64"], gpu = ["nvidia-cuda"], display = ["wayland"], isolation = ["bare-metal", "sandbox"] }
+wake = { wol_mac = "aa:bb:cc:dd:ee:ff", broadcast = "192.168.50.255", initrd_ssh_port = 2222 }
+
+[nodes.podman-linux-x64]
+kind = "podman"
+parent = "FRACTAL-NORTH"
+cpus = 16
+ram_gib = 48
+image = "btrc-devcontainer:latest"
+bind_mounts = ["/nix/store:/nix/store:ro"]
+extra_args = ["--init", "--security-opt", "seccomp=unconfined"]
+capabilities = { os = ["linux"], arch = ["x86_64"], isolation = ["sandbox"] }
+
+[nodes.win11-dev-x64]
+kind = "svm"
+parent = "FRACTAL-NORTH"
+cpus = 8
+ram_gib = 24
+vm_dir = "/var/lib/svm/win11-dev-x64"
+vm_image = "windows11-x64-btrc"
+checkpoint = "win11-dev-ready"
+guest_shell = "pwsh"
+shared_caches = ["btrcc", "zig", "msys2", "pip"]
+capabilities = { os = ["windows"], arch = ["x86_64"], isolation = ["vm-ephemeral"] }
 ```
 
-Jobs run one after another in the order named. A job marked `"light": true` runs at the same time as the
-light jobs named next to it; mark only jobs that leave room for each other on the machine. If one of them
-leaves a file behind, none of that group is recorded.
+`parent` expresses containment (`mbp21 -> FRACTAL-NORTH -> win11-dev-x64`), and optional `[[edges]]` entries add multi-hop SSH jump routes. Remote SSH runs stream a clean `git bundle` into a throwaway worktree on the remote host and delete it on exit so remote checkouts stay clean.
 
-A job may be in the table for the record only. A test run too long for a hosted runner has no job in the
-workflow; its status is then the one place a commit shows that it passed.
+## Wake and LUKS detection
 
-## The workflow
+`ci-local wake <node>` (and `ci-local run --wake`) runs:
 
-`.github/workflows/local-passes.yml` is a reusable workflow. It reads the commit's statuses (for a pull
-request, those of its head commit, not of the merge GitHub makes), keeps the ones the repository's owner
-posted, and gives the contexts that passed as the output `passed`. Pin it by
-commit:
+1. Fast non-interactive SSH probe.
+2. Native Python UDP Wake-on-LAN magic packet (`wake.wol_mac`) and/or `wake.power_hook`.
+3. Polling of SSH port 22 while checking `wake.initrd_ssh_port` (such as 2222). If the host stops at stage-1 LUKS unlock, `ci-local` exits with code 2 and prints the `ssh -p <port>` unlock command.
+
+## Explicit cache selection
+
+Declare named caches in `[caches.<name>]` inside `fleet.toml` with `scope` (`host`, `shared-ro`, `shared-rw`, or `ephemeral-overlay`), `path` or `url`, `mount`, `env`, and invalidation `key`.
+
+- `--cache default`: attach all declared caches for each job.
+- `--cache btrcc,nix-store`: attach only the named caches.
+- `--no-cache` or `--cache none`: strict cold run; cache env vars are unset and `cache_mode = "none"` is recorded in the receipt.
+
+Selected caches are exported as environment variables on bare-metal/SSH runs, passed as `-v` mounts to Podman, and passed as `--share` arguments to `svm run-ephemeral`.
+
+## Three-layer deduplication
+
+1. Content-addressed input digest: hashes the full git tree (or optional per-job `inputs = [...]` globs), job command, allowlisted environment variables, capability profile, VM checkpoint digest, container image digest, and cache mode. Rebased, amended, or cherry-picked commits with matching inputs reuse existing passes.
+2. Shared receipt index: reads and writes repo receipts in `<git-common-dir>/ci-local/trees/<tree>/`, shared digests in `~/.cache/ci-local/receipts/`, git notes in `refs/notes/ci-local`, and (with `--check-github`) GitHub commit statuses on commits sharing the same tree hash.
+3. In-flight lease dedupe: holds an atomic `fcntl.flock` lockfile per `(input_hash, profile)` with live PID and log path metadata. A second concurrent `ci-local run` for the same digest attaches to the live log stream and awaits the first run's exit code instead of duplicating the job.
+
+## Reusable workflow
+
+`.github/workflows/local-passes.yml` reads a commit's statuses (for a pull request, its head commit), trusts only statuses posted by the repository's owner, and outputs the passing `local/*` contexts as JSON:
 
 ```yaml
 jobs:
@@ -79,33 +115,12 @@ jobs:
         run: ci/checks.sh
 ```
 
-Only statuses from the repository's owner count: anyone with write access to a commit's statuses could
-otherwise switch a job off.
+## Installing and testing
 
-## Installing
+`ci-local` uses only the Python 3.11+ standard library at runtime, plus `git`, `gh`, and `ssh`.
 
-The flake's `packages.<system>.default` is the tool, for `x86_64-linux`, `aarch64-linux` and
-`aarch64-darwin`. It needs `git`, `gh` (signed in) and `python3`, which the package brings.
-
-```nix
-inputs.ci-local = { url = "github:schiffy91/ci-local"; inputs.nixpkgs.follows = "nixpkgs"; };
-# ...
-environment.systemPackages = [ inputs.ci-local.packages.${pkgs.stdenv.hostPlatform.system}.default ];
-```
-
-## Tests
-
-`ci/checks.sh` builds every flake check. The one check, `ci-local`, runs the tool against a repository
-of its own with a stand-in for `gh` that writes down what it is asked to post, and then holds a job table
-against the workflow that reads it: every job the table names must be run by the workflow with the same
-command and skipped on its status at the job and at the step. A repository that uses the tool builds the
-same check against its own files:
-
-```nix
-checks.ci-local = import "${inputs.ci-local}/tests/ci_local.nix" {
-  inherit pkgs;
-  table = ./.github/ci/local.json;
-  workflow = ./.github/workflows/checks.yml;
-  jobs = [ "lint" "checks" ];
-};
+```bash
+make test
+make lint
+./ci/checks.sh
 ```

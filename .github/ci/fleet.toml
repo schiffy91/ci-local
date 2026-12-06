@@ -1,0 +1,40 @@
+schema = 2
+repo = "schiffy91/ci-local"
+
+[caches.nix-store]
+scope = "shared-ro"
+path = "/nix/store"
+mount = "/nix/store"
+key = "flake.lock"
+
+[caches.pytest]
+scope = "shared-rw"
+path = "~/.cache/ci-local/pytest"
+mount = "/cache/pytest"
+env = "PYTEST_CACHE_DIR"
+key = "pyproject.toml"
+
+[jobs.lint]
+run = "ruff check src tests ci-local.py"
+requires = { os = "linux", arch = "x86_64", isolation = "sandbox" }
+resources = { cpus = 2, ram_gib = 2, timeout_min = 5 }
+inputs = ["src/**", "tests/**", "ci-local.py", "pyproject.toml"]
+light = true
+
+[jobs.pytest-linux-x64]
+run = "pytest -q"
+requires = { os = "linux", arch = "x86_64", isolation = "sandbox" }
+resources = { cpus = 4, ram_gib = 4, timeout_min = 10 }
+inputs = ["src/**", "tests/**", "ci-local.py", "pyproject.toml"]
+
+[jobs.pytest-macos-arm64]
+run = "pytest -q"
+requires = { os = "macos", arch = "arm64", isolation = "bare-metal" }
+resources = { cpus = 4, ram_gib = 4, timeout_min = 10 }
+inputs = ["src/**", "tests/**", "ci-local.py", "pyproject.toml"]
+
+[jobs.checks]
+run = "ci/checks.sh"
+requires = { os = "linux", arch = "x86_64", isolation = "bare-metal" }
+resources = { cpus = 4, ram_gib = 8, timeout_min = 15 }
+platform = "linux-x86_64"

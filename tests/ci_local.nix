@@ -1,11 +1,21 @@
 # ci-local against a repository of its own and a stand-in for `gh` that writes down what it is asked to post,
 # then a job table against the workflow that reads it: by default this repository's, or a caller's own.
-{ pkgs, tool ? ../ci-local.py, table ? ../ci/local.json, workflow ? ../.github/workflows/checks.yml, jobs ? [ "checks" ] }:
+{ pkgs, tool ? null, table ? ../ci/local.json, workflow ? ../.github/workflows/checks.yml, jobs ? [ "checks" ] }:
+let
+  src = pkgs.lib.fileset.toSource {
+    root = ./..;
+    fileset = pkgs.lib.fileset.unions [
+      ../ci-local.py
+      ../src
+    ];
+  };
+  toolPath = if tool != null then tool else "${src}/ci-local.py";
+in
 pkgs.runCommand "ci-local" { nativeBuildInputs = [ pkgs.git pkgs.python3 ]; } ''
   set -eu
-  export HOME=$TMPDIR/home FLAG=$TMPDIR/flag POSTED=$TMPDIR/posted ORIGIN=$TMPDIR/origin.git
+  export HOME=$TMPDIR/home FLAG=$TMPDIR/flag POSTED=$TMPDIR/posted ORIGIN=$TMPDIR/origin.git CI_LOCAL_DEVICES=none
   mkdir -p "$HOME" $TMPDIR/bin
-  tool() { python3 -P ${tool} "$@"; }
+  tool() { python3 -P ${toolPath} "$@"; }
   fail() { echo "FAIL: $1" >&2; exit 1; }
   cat > $TMPDIR/bin/gh <<'GH'
   #!/bin/sh

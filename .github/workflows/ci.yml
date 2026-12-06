@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  local:
+    uses: ./.github/workflows/local-passes.yml
+    permissions:
+      statuses: read
+
+  lint:
+    needs: local
+    if: ${{ !contains(fromJSON(needs.local.outputs.passed), 'local/linux-x86_64/lint') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install ruff
+      - name: lint
+        if: ${{ !contains(fromJSON(needs.local.outputs.passed), 'local/linux-x86_64/lint') }}
+        run: ruff check src tests ci-local.py
+
+  pytest-linux-x64:
+    needs: local
+    if: ${{ !contains(fromJSON(needs.local.outputs.passed), 'local/linux-x86_64/pytest-linux-x64') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pytest
+      - name: pytest
+        if: ${{ !contains(fromJSON(needs.local.outputs.passed), 'local/linux-x86_64/pytest-linux-x64') }}
+        run: pytest -q
+
+  pytest-macos-arm64:
+    needs: local
+    if: ${{ !contains(fromJSON(needs.local.outputs.passed), 'local/macos-arm64/pytest-macos-arm64') }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pytest
+      - name: pytest
+        if: ${{ !contains(fromJSON(needs.local.outputs.passed), 'local/macos-arm64/pytest-macos-arm64') }}
+        run: pytest -q
